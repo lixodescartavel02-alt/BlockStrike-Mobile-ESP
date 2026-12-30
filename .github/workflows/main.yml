@@ -23,39 +23,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Configure Android SDK
-        shell: bash
-        run: |
-          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-
-          SDKMANAGER=$(find "$SDK" -type f \
-            -name sdkmanager 2>/dev/null | head -1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "Searching Android SDK..."
-            SDKMANAGER=$(find /usr/local/lib/android \
-              -type f -name sdkmanager 2>/dev/null | head -1)
-          fi
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "::error::Android SDK manager not found"
-            exit 1
-          fi
-
-          SDK=$(dirname "$(dirname "$(dirname "$SDKMANAGER")")")
-
-          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+      - name: Locate Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Install Android components
-        shell: bash
         run: |
-          yes | "$SDKMANAGER" --licenses || true
-
-          "$SDKMANAGER" \
+          sdkmanager --licenses || true
+          sdkmanager \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "ndk;27.2.12479018" \
@@ -64,7 +38,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Find ZIP file
+      - name: Find ZIP
         shell: bash
         run: |
           ZIP_PATH=$(find . -type f \
@@ -74,7 +48,7 @@ jobs:
 
           if [ -z "$ZIP_PATH" ]; then
             echo "::error::ZIP não encontrado"
-            find . -maxdepth 4 -type f
+            find . -maxdepth 5 -type f
             exit 1
           fi
 
@@ -85,26 +59,53 @@ jobs:
         run: |
           mkdir -p extracted
           unzip -o "$ZIP_PATH" -d extracted
-          find extracted -type f | head -100
+
+      - name: Inspect ZIP structure
+        run: |
+          echo "=== ESTRUTURA DO PROJETO ==="
+          find extracted -maxdepth 8 -type f | sort
 
       - name: Locate Android project
         shell: bash
         run: |
-          PROJECT_DIR=$(find extracted -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -printf '%h\n' | head -1)
+          PROJECT_DIR=""
+
+          for file in settings.gradle settings.gradle.kts; do
+            PROJECT_DIR=$(find extracted -type f \
+              -name "$file" -printf '%h\n' | head -1)
+            if [ -n "$PROJECT_DIR" ]; then
+              break
+            fi
+          done
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::Android project not found"
+            echo "::error::Não encontrei settings.gradle no ZIP"
+            echo "Verifique a estrutura exibida na etapa anterior."
             exit 1
           fi
 
+          echo "Projeto localizado: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Verify project files
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          test -f app/build.gradle || test -f app/build.gradle.kts
+          test -f app/src/main/AndroidManifest.xml
+          echo "Arquivos principais encontrados."
 
       - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          gradle --no-daemon --max-workers=2 assembleDebug
+          gradle --no-daemon \
+            --max-workers=2 \
+            --stacktrace \
+            assembleDebug
+
+      - name: Find generated APK
+        run: |
+          find "${PROJECT_DIR}/app/build/outputs/apk" \
+            -type f -name "*.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
