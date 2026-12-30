@@ -1,4 +1,3 @@
-
 name: Build External ESP Box Android APK
 
 on:
@@ -23,21 +22,32 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Check ZIP file
+      - name: Find Android SDK
         run: |
-          if [ ! -f "ExternalESPBoxDemo_Android12.zip" ]; then
-            echo "::error::ExternalESPBoxDemo_Android12.zip não encontrado"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+          SDKMANAGER=$(find "$SDK" -type f -name sdkmanager 2>/dev/null | head -1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager não encontrado no runner"
+            find /usr/local/lib/android -maxdepth 5 -type f 2>/dev/null | head -50
             exit 1
           fi
 
-      - name: Configure Android SDK
-        run: |
-          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+
+          echo "SDK encontrado: $SDKMANAGER"
 
       - name: Install Android components
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager \
+          yes | "$SDKMANAGER" --licenses || true
+
+          "$SDKMANAGER" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0" \
@@ -49,6 +59,7 @@ jobs:
 
       - name: Extract ZIP
         run: |
+          test -f ExternalESPBoxDemo_Android12.zip
           mkdir -p extracted
           unzip -o ExternalESPBoxDemo_Android12.zip -d extracted
           find extracted -maxdepth 5 -type f
