@@ -1,11 +1,11 @@
 
-name: Build BlockStrike Android APK
+name: Build External ESP Box Android APK
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - "BlockStrike_Mobile_CV_Model_Integrated.zip"
+      - "ExternalESPBoxDemo_Android12.zip"
       - ".github/workflows/android-apk.yml"
 
 jobs:
@@ -23,15 +23,20 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Check ZIP file
+        run: |
+          if [ ! -f "ExternalESPBoxDemo_Android12.zip" ]; then
+            echo "::error::ExternalESPBoxDemo_Android12.zip não encontrado"
+            exit 1
+          fi
+
       - name: Configure Android SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Install Android components
         run: |
           yes | sdkmanager --licenses || true
-
           sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
@@ -42,40 +47,33 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Extract project ZIP
+      - name: Extract ZIP
         run: |
           mkdir -p extracted
-          unzip -o BlockStrike_Mobile_CV_Model_Integrated.zip -d extracted
-
-          echo "Arquivos extraídos:"
-          find extracted -maxdepth 4 -type f | head -100
+          unzip -o ExternalESPBoxDemo_Android12.zip -d extracted
+          find extracted -maxdepth 5 -type f
 
       - name: Locate Android project
         run: |
           PROJECT_DIR=$(find extracted -type f \
-            \( -name settings.gradle.kts -o -name settings.gradle \) \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
             -printf '%h\n' | head -1)
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::Arquivo settings.gradle não encontrado."
+            echo "::error::Projeto Android não encontrado"
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Projeto localizado: $PROJECT_DIR"
-
-      - name: Build debug APK
+      - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          gradle --no-daemon \
-            --max-workers=2 \
-            --stacktrace \
-            assembleDebug
+          gradle --no-daemon --max-workers=2 assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: BlockStrike-Training-APK
+          name: ExternalESPBoxDemo-Android12
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
