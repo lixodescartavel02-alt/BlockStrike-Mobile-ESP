@@ -24,7 +24,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -32,13 +31,15 @@ jobs:
           gradle-version: '8.7'
 
       - name: Verify ZIP
+        shell: bash
         run: |
-          test -f "NEXUS_COMPILER_COM_NEXUS_AI.zip" || {
-            echo "ERRO: ZIP não encontrado na raiz!"
+          if [ ! -f "NEXUS_COMPILER_COM_NEXUS_AI.zip" ]; then
+            echo "ERRO: NEXUS_COMPILER_COM_NEXUS_AI.zip não encontrado na raiz!"
             exit 1
-          }
+          fi
 
       - name: Extract ZIP
+        shell: bash
         run: |
           python3 - <<'PY'
           import zipfile
@@ -52,10 +53,10 @@ jobs:
               for item in z.infolist():
                   target = (destination / item.filename).resolve()
                   if target != destination and destination not in target.parents:
-                      raise SystemExit("Caminho inválido no ZIP!")
+                      raise SystemExit("ERRO: caminho inválido no ZIP!")
               z.extractall(destination)
 
-          print("Extração concluída!")
+          print("ZIP extraído com sucesso!")
           PY
 
       - name: Find Android Project
@@ -64,24 +65,28 @@ jobs:
         run: |
           set -e
 
-          FILE=$(find extracted -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            | head -n 1)
+          PROJECT=""
 
-          if [ -z "$FILE" ]; then
-            echo "Projeto Gradle não encontrado!"
+          while IFS= read -r FILE; do
+            DIR="$(dirname "$FILE")"
+
+            if [ -f "$DIR/app/build.gradle" ] || \
+               [ -f "$DIR/app/build.gradle.kts" ]; then
+              PROJECT="$DIR"
+              break
+            fi
+          done < <(
+            find extracted -type f \
+              \( -name settings.gradle -o -name settings.gradle.kts \)
+          )
+
+          if [ -z "$PROJECT" ]; then
+            echo "ERRO: Projeto Android não encontrado!"
             exit 1
           fi
 
-          DIR=$(dirname "$FILE")
-
-          if [ ! -f "$DIR/app/build.gradle" ] && \
-             [ ! -f "$DIR/app/build.gradle.kts" ]; then
-            echo "Módulo app não encontrado!"
-            exit 1
-          fi
-
-          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "dir=$PROJECT" >> "$GITHUB_OUTPUT"
+          echo "Projeto encontrado: $PROJECT"
 
       - name: Fix JVM Targets
         shell: bash
@@ -92,55 +97,100 @@ jobs:
           from pathlib import Path
 
           root = Path(sys.argv[1])
+          app = root / "app"
 
-          for file in root.rglob("build.gradle.kts"):
-              if "build" in file.parts:
-                  continue
+          files = [
+              app / "build.gradle.kts",
+              app / "build.gradle"
+          ]
 
-              text = file.read_text()
+          file = next((f for f in files if f.is_file()), None)
 
-              if file.parent.name == "app":
-                  if "compileOptions {" not in text:
-                      text = re.sub(
-                          r'android\s*\{',
-                          '''android {
+          if file is None:
+              raise SystemExit("Arquivo Gradle do módulo app não encontrado!")
+
+          text = file.read_text()
+
+          if file.suffix == ".kts":
+              if "compileOptions {" not in text:
+                  text = re.sub(
+                      r'android\s*\{',
+                      '''android {
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
                   targetCompatibility = JavaVersion.VERSION_17
               }
           ''',
-                          text,
-                          count=1
-                      )
-                  else:
-                      text = re.sub(
-                          r'sourceCompatibility\s*=\s*JavaVersion\.VERSION_1_8',
-                          'sourceCompatibility = JavaVersion.VERSION_17',
-                          text
-                      )
-                      text = re.sub(
-                          r'targetCompatibility\s*=\s*JavaVersion\.VERSION_1_8',
-                          'targetCompatibility = JavaVersion.VERSION_17',
-                          text
-                      )
+                      text,
+                      count=1
+                  )
+              else:
+                  text = re.sub(
+                      r'sourceCompatibility\s*=\s*JavaVersion\.VERSION_1_8',
+                      'sourceCompatibility = JavaVersion.VERSION_17',
+                      text
+                  )
+                  text = re.sub(
+                      r'targetCompatibility\s*=\s*JavaVersion\.VERSION_1_8',
+                      'targetCompatibility = JavaVersion.VERSION_17',
+                      text
+                  )
 
-                  if "kotlinOptions {" not in text:
-                      text = re.sub(
-                          r'android\s*\{',
-                          'android {\n    kotlinOptions { jvmTarget = "17" }\n',
-                          text,
-                          count=1
-                      )
-                  else:
-                      text = re.sub(
-                          r'jvmTarget\s*=\s*["\']1\.8["\']',
-                          'jvmTarget = "17"',
-                          text
-                      )
+              if "kotlinOptions {" not in text:
+                  text = re.sub(
+                      r'android\s*\{',
+                      'android {\n    kotlinOptions { jvmTarget = "17" }\n',
+                      text,
+                      count=1
+                  )
+              else:
+                  text = re.sub(
+                      r'jvmTarget\s*=\s*["\']1\.8["\']',
+                      'jvmTarget = "17"',
+                      text
+                  )
 
-                  file.write_text(text)
-                  print("Configuração ajustada:", file)
+          else:
+              if "compileOptions {" not in text:
+                  text = re.sub(
+                      r'android\s*\{',
+                      '''android {
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          ''',
+                      text,
+                      count=1
+                  )
+              else:
+                  text = re.sub(
+                      r'sourceCompatibility\s+JavaVersion\.VERSION_1_8',
+                      'sourceCompatibility JavaVersion.VERSION_17',
+                      text
+                  )
+                  text = re.sub(
+                      r'targetCompatibility\s+JavaVersion\.VERSION_1_8',
+                      'targetCompatibility JavaVersion.VERSION_17',
+                      text
+                  )
 
+              if "kotlinOptions {" not in text:
+                  text = re.sub(
+                      r'android\s*\{',
+                      'android {\n    kotlinOptions { jvmTarget = "17" }\n',
+                      text,
+                      count=1
+                  )
+              else:
+                  text = re.sub(
+                      r'jvmTarget\s*=\s*["\']1\.8["\']',
+                      'jvmTarget = "17"',
+                      text
+                  )
+
+          file.write_text(text)
+          print("Alvos Java e Kotlin configurados para 17:", file)
           PY
 
       - name: Compile APK
@@ -157,7 +207,9 @@ jobs:
           fi
 
       - name: Collect APK
+        shell: bash
         run: |
+          set -e
           mkdir -p output
 
           find extracted -type f \
@@ -165,7 +217,10 @@ jobs:
             -name '*.apk' \
             -exec cp {} output/ \;
 
-          test -n "$(find output -name '*.apk' -print -quit)"
+          if [ -z "$(find output -name '*.apk' -print -quit)" ]; then
+            echo "ERRO: Nenhum APK foi gerado!"
+            exit 1
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
