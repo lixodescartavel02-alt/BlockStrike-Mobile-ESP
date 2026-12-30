@@ -1,3 +1,4 @@
+
 name: Build External ESP Box Android APK
 
 on:
@@ -16,8 +17,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
-      - name: Download repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install Java 17
@@ -26,10 +31,23 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Configure Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Locate SDK Manager
+        shell: bash
+        run: |
+          set -e
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f -name sdkmanager -print -quit)
 
-      - name: Install Android dependencies
+          if [ -z "$SDKMANAGER" ]; then
+            echo "SDK Manager não encontrado."
+            exit 1
+          fi
+
+          echo "SDK Manager: $SDKMANAGER"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Install Android SDK components
         shell: bash
         run: |
           set -e
@@ -42,12 +60,12 @@ jobs:
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
 
-      - name: Configure Gradle 8.9
+      - name: Configure Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
-      - name: Find ZIP
+      - name: Find project ZIP
         id: zip
         shell: bash
         run: |
@@ -56,26 +74,22 @@ jobs:
             -name "ExternalESPBoxDemo-Android12.zip" \
             -print -quit)
 
-          if [ -z "$ZIP" ]; then
-            echo "ERRO: ZIP não encontrado."
+          test -n "$ZIP" || {
+            echo "ZIP não encontrado."
             exit 1
-          fi
+          }
 
-          echo "Arquivo: $ZIP"
           echo "path=$ZIP" >> "$GITHUB_OUTPUT"
 
-      - name: Extract source project
+      - name: Extract project
         shell: bash
         run: |
           set -e
           mkdir -p extracted
-          unzip -q -o "${{ steps.zip.outputs.path }}" \
-            -d extracted
-
-          echo "Conteúdo extraído:"
+          unzip -q -o "${{ steps.zip.outputs.path }}" -d extracted
           find extracted -maxdepth 5 -type f | sort
 
-      - name: Validate Android project
+      - name: Locate Android project
         id: project
         shell: bash
         run: |
@@ -86,31 +100,24 @@ jobs:
             -o -name settings.gradle.kts \) \
             -print -quit)
 
-          if [ -z "$SETTINGS" ]; then
-            echo "ERRO: settings.gradle não encontrado."
+          test -n "$SETTINGS" || {
+            echo "settings.gradle não encontrado."
             exit 1
-          fi
+          }
 
           PROJECT_DIR=$(dirname "$SETTINGS")
-
-          test -f "$PROJECT_DIR/build.gradle" || \
-          test -f "$PROJECT_DIR/build.gradle.kts"
 
           test -f "$PROJECT_DIR/app/build.gradle" || \
           test -f "$PROJECT_DIR/app/build.gradle.kts"
 
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
 
-          test -f "$PROJECT_DIR/app/src/main/cpp/CMakeLists.txt"
-
-          echo "Projeto validado: $PROJECT_DIR"
           echo "path=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
-      - name: Compile APK
+      - name: Build APK
         working-directory: ${{ steps.project.outputs.path }}
         shell: bash
         run: |
-          set -e
           gradle --no-daemon \
             --stacktrace \
             --max-workers=2 \
@@ -120,17 +127,11 @@ jobs:
         working-directory: ${{ steps.project.outputs.path }}
         shell: bash
         run: |
-          set -e
           APK="app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -s "$APK" ]; then
-            echo "ERRO: APK não foi gerado."
-            exit 1
-          fi
-
+          test -s "$APK"
           ls -lh "$APK"
 
-      - name: Upload compiled APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: ExternalESPBox-Android12-APK
