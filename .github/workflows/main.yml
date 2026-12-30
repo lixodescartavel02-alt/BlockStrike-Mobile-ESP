@@ -1,0 +1,53 @@
+
+name: Build BlockStrike Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "BlockStrike_Mobile_CV_Model_Integrated.zip"
+      - ".github/workflows/android-apk.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Extract project ZIP
+        run: |
+          mkdir -p extracted
+          unzip -o BlockStrike_Mobile_CV_Model_Integrated.zip -d extracted
+          echo "Conteúdo extraído:"
+          find extracted -maxdepth 3 -type f | head -100
+
+      - name: Locate Android project
+        run: |
+          PROJECT_DIR=$(find extracted -name settings.gradle.kts -printf '%h\n' | head -1)
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "settings.gradle.kts não encontrado"
+            exit 1
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlockStrike-Training-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
