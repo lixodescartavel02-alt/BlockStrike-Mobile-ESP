@@ -1,11 +1,10 @@
-
 name: Build External ESP Box Android APK
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - "**/ExternalESPBoxDemo-Android12.zip"
+      - "ExternalESPBoxDemo-Android12.zip"
       - ".github/workflows/android-apk.yml"
 
 permissions:
@@ -13,127 +12,128 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: Compile Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
 
     steps:
-      - name: Checkout repository
+      - name: Download repository
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Install Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
+      - name: Configure Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Locate Android SDK
+      - name: Install Android dependencies
         shell: bash
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          if [ -z "$ANDROID_HOME" ]; then
-            echo "Android SDK não encontrado no runner."
-            exit 1
-          fi
-
-          SDKMANAGER=$(find "$ANDROID_HOME" \
-            -type f -name sdkmanager | head -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager não encontrado."
-            find "$ANDROID_HOME" -maxdepth 4 -type d
-            exit 1
-          fi
-
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "SDK encontrado: $SDKMANAGER"
-
-      - name: Install Android components
-        shell: bash
-        run: |
+          set -e
           yes | sdkmanager --licenses || true
-          sdkmanager \
+
+          sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
 
-      - name: Find project ZIP
-        id: archive
+      - name: Configure Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Find ZIP
+        id: zip
         shell: bash
         run: |
+          set -e
           ZIP=$(find . -type f \
             -name "ExternalESPBoxDemo-Android12.zip" \
             -print -quit)
 
           if [ -z "$ZIP" ]; then
-            echo "ZIP não encontrado!"
-            find . -maxdepth 4 -type f
+            echo "ERRO: ZIP não encontrado."
             exit 1
           fi
 
-          echo "Arquivo encontrado: $ZIP"
+          echo "Arquivo: $ZIP"
           echo "path=$ZIP" >> "$GITHUB_OUTPUT"
 
-      - name: Extract project
+      - name: Extract source project
         shell: bash
         run: |
+          set -e
           mkdir -p extracted
-          unzip -o "${{ steps.archive.outputs.path }}" -d extracted
+          unzip -q -o "${{ steps.zip.outputs.path }}" \
+            -d extracted
 
-      - name: Inspect ZIP structure
-        shell: bash
-        run: |
-          echo "Arquivos encontrados:"
-          find extracted -maxdepth 8 -type f | sort
+          echo "Conteúdo extraído:"
+          find extracted -maxdepth 5 -type f | sort
 
-      - name: Locate Android project
+      - name: Validate Android project
         id: project
         shell: bash
         run: |
+          set -e
+
           SETTINGS=$(find extracted -type f \
-            \( -name "settings.gradle" \
-            -o -name "settings.gradle.kts" \) \
+            \( -name settings.gradle \
+            -o -name settings.gradle.kts \) \
             -print -quit)
 
           if [ -z "$SETTINGS" ]; then
-            echo "Android project not found."
-            echo "O ZIP não contém settings.gradle."
+            echo "ERRO: settings.gradle não encontrado."
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS")
 
-          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
-             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "app/build.gradle não encontrado."
-            exit 1
-          fi
+          test -f "$PROJECT_DIR/build.gradle" || \
+          test -f "$PROJECT_DIR/build.gradle.kts"
 
-          if [ ! -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml" ]; then
-            echo "AndroidManifest.xml não encontrado."
-            exit 1
-          fi
+          test -f "$PROJECT_DIR/app/build.gradle" || \
+          test -f "$PROJECT_DIR/app/build.gradle.kts"
 
-          echo "Projeto localizado em: $PROJECT_DIR"
+          test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+
+          test -f "$PROJECT_DIR/app/src/main/cpp/CMakeLists.txt"
+
+          echo "Projeto validado: $PROJECT_DIR"
           echo "path=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
-      - name: Build APK
-        shell: bash
+      - name: Compile APK
         working-directory: ${{ steps.project.outputs.path }}
+        shell: bash
         run: |
+          set -e
           gradle --no-daemon \
-            --max-workers=2 \
             --stacktrace \
+            --max-workers=2 \
             assembleDebug
 
-      - name: Upload APK
+      - name: Verify APK
+        working-directory: ${{ steps.project.outputs.path }}
+        shell: bash
+        run: |
+          set -e
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "ERRO: APK não foi gerado."
+            exit 1
+          fi
+
+          ls -lh "$APK"
+
+      - name: Upload compiled APK
         uses: actions/upload-artifact@v4
         with:
           name: ExternalESPBox-Android12-APK
-          path: extracted/**/app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.project.outputs.path }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 7
