@@ -1,10 +1,11 @@
+
 name: Build External ESP Box Android APK
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - "ExternalESPBoxDemo_Android12.zip"
+      - "**/ExternalESPBoxDemo_Android12.zip"
       - ".github/workflows/android-apk.yml"
 
 jobs:
@@ -22,29 +23,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Locate Android SDK tools
-        run: |
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="$(find "$SDK/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -1)"
-          fi
-
-          if [ ! -x "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager não encontrado"
-            exit 1
-          fi
-
-          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+      - name: Configure Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Install Android components
         run: |
-          yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" \
+          sdkmanager --licenses
+          sdkmanager \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "ndk;27.2.12479018" \
@@ -53,15 +38,34 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Find ZIP file
+        run: |
+          ZIP_PATH=$(find . -type f \
+            -name "ExternalESPBoxDemo_Android12.zip" \
+            -not -path "./.git/*" \
+            -print -quit)
+
+          if [ -z "$ZIP_PATH" ]; then
+            echo "::error::ExternalESPBoxDemo_Android12.zip não encontrado!"
+            echo "Arquivos disponíveis:"
+            find . -maxdepth 4 -type f | head -100
+            exit 1
+          fi
+
+          echo "ZIP encontrado: $ZIP_PATH"
+          echo "ZIP_PATH=$ZIP_PATH" >> "$GITHUB_ENV"
+
       - name: Extract ZIP
         run: |
-          test -f ExternalESPBoxDemo_Android12.zip
           mkdir -p extracted
-          unzip -o ExternalESPBoxDemo_Android12.zip -d extracted
+          unzip -o "$ZIP_PATH" -d extracted
+          find extracted -type f | head -100
 
       - name: Locate Android project
         run: |
-          PROJECT_DIR="$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -printf '%h\n' | head -1)"
+          PROJECT_DIR=$(find extracted -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -printf '%h\n' | head -1)
 
           if [ -z "$PROJECT_DIR" ]; then
             echo "::error::Projeto Android não encontrado"
@@ -72,8 +76,7 @@ jobs:
 
       - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          gradle --no-daemon --max-workers=2 --stacktrace assembleDebug
+        run: gradle --no-daemon --max-workers=2 assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
