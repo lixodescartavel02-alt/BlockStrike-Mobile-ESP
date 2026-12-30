@@ -11,6 +11,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -22,6 +23,19 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android components
+        run: |
+          sdkmanager --licenses
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -29,21 +43,35 @@ jobs:
         run: |
           mkdir -p extracted
           unzip -o BlockStrike_Mobile_CV_Model_Integrated.zip -d extracted
-          echo "Conteúdo extraído:"
-          find extracted -maxdepth 3 -type f | head -100
+          echo "Arquivos encontrados:"
+          find extracted -maxdepth 4 -type f | head -100
 
       - name: Locate Android project
         run: |
-          PROJECT_DIR=$(find extracted -name settings.gradle.kts -printf '%h\n' | head -1)
+          PROJECT_DIR=$(find extracted -type f \
+            \( -name settings.gradle.kts -o -name settings.gradle \) \
+            -printf '%h\n' | head -1)
+
           if [ -z "$PROJECT_DIR" ]; then
-            echo "settings.gradle.kts não encontrado"
+            echo "::error::Nenhum settings.gradle ou settings.gradle.kts encontrado."
             exit 1
           fi
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Projeto localizado em: $PROJECT_DIR"
 
       - name: Build debug APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle --no-daemon assembleDebug
+        run: |
+          gradle --no-daemon \
+            --max-workers=2 \
+            --stacktrace \
+            assembleDebug
+
+      - name: Locate APK
+        run: |
+          find "${PROJECT_DIR}/app/build/outputs/apk" \
+            -type f -name "*.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
