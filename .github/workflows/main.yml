@@ -1,175 +1,126 @@
-
-name: Build External ESP Box Android APK
+name: NEXUS COMPILER - Extrair ZIP e compilar APK
 
 on:
   workflow_dispatch:
   push:
+    branches: [main, master]
     paths:
-      - "**/*.zip"
-      - ".github/workflows/android-apk.yml"
+      - "*.zip"
+      - "upload/*.zip"
+      - ".github/workflows/build.yml"
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Compile Android APK
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout repository
+      - name: Baixar repositório
         uses: actions/checkout@v4
 
-      - name: Install Java 17
+      - name: Encontrar ZIP enviado
+        id: archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t archives < <(find . -maxdepth 2 -type f -name "*.zip" \
+            ! -path "./.git/*" | sort)
+
+          if [ "${#archives[@]}" -eq 0 ]; then
+            echo "::error::Nenhum arquivo .zip encontrado. Envie um ZIP para a raiz do repositório ou para a pasta upload/."
+            exit 1
+          fi
+
+          if [ "${#archives[@]}" -gt 1 ]; then
+            printf '%s\n' "${archives[@]}"
+            echo "::error::Há mais de um ZIP. Deixe apenas o ZIP do projeto que deseja compilar."
+            exit 1
+          fi
+
+          echo "zip=${archives[0]}" >> "$GITHUB_OUTPUT"
+          echo "ZIP encontrado: ${archives[0]}"
+
+      - name: Extrair projeto
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nexus-source"
+          unzip -q "${{ steps.archive.outputs.zip }}" -d "$RUNNER_TEMP/nexus-source"
+
+          if ! find "$RUNNER_TEMP/nexus-source" -type f \
+            \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+            -print -quit | grep -q .; then
+            echo "::error::O ZIP não contém um projeto Gradle. Não é possível gerar um APK Android sem uma estrutura Android compatível."
+            exit 1
+          fi
+
+      - name: Configurar Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Find Android SDK Manager
-        shell: bash
-        run: |
-          set -e
-
-          SDKMANAGER=$(find "$ANDROID_HOME" \
-            -type f -name sdkmanager -print -quit)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "SDK Manager não encontrado."
-            find /usr/local/lib/android -name sdkmanager \
-              -type f 2>/dev/null || true
-            exit 1
-          fi
-
-          echo "Encontrado: $SDKMANAGER"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-
-      - name: Install Android components
-        shell: bash
-        run: |
-          set -e
-
-          yes | sdkmanager --licenses || true
-
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "ndk;27.2.12479018" \
-            "cmake;3.22.1"
-
-      - name: Configure Gradle
+      - name: Configurar Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
+          gradle-version: "8.7"
 
-      - name: Find project ZIP
-        id: zip
-        shell: bash
-        run: |
-          set -e
-
-          echo "Arquivos ZIP no repositório:"
-          find . -type f -iname "*.zip" \
-            -not -path "./.git/*" -print
-
-          ZIP=$(find . -type f \
-            -iname "*ExternalESPBoxDemo-Android12-1.zip" \
-            -not -path "./.git/*" \
-            -print -quit)
-
-          if [ -z "$ZIP" ]; then
-            echo "ZIP não encontrado."
-            echo "Confira o nome e o Commit changes."
-            exit 1
-          fi
-
-          echo "ZIP encontrado: $ZIP"
-          echo "path=$ZIP" >> "$GITHUB_OUTPUT"
-
-      - name: Extract project ZIP
-        shell: bash
-        run: |
-          set -e
-          mkdir -p extracted
-
-          unzip -q -o \
-            "${{ steps.zip.outputs.path }}" \
-            -d extracted
-
-          echo "Arquivos extraídos:"
-          find extracted -maxdepth 6 -type f | sort
-
-      - name: Validate Android project
+      - name: Localizar projeto Android
         id: project
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/nexus-source"
+          SETTINGS="$(find "$ROOT" -type f \
+            \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+            -print -quit)"
 
-          SETTINGS=$(find extracted -type f \
-            \( -name "settings.gradle" \
-            -o -name "settings.gradle.kts" \) \
-            -print -quit)
-
-          if [ -z "$SETTINGS" ]; then
-            echo "ERRO: settings.gradle não encontrado."
-            echo "O ZIP precisa conter o código-fonte."
-            exit 1
-          fi
-
-          PROJECT_DIR=$(dirname "$SETTINGS")
+          PROJECT_DIR="$(dirname "$SETTINGS")"
 
           if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
              [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "ERRO: app/build.gradle não encontrado."
+            echo "::error::Foi encontrado um projeto Gradle, mas não o módulo app/ Android esperado."
+            echo "Este workflow compila projetos Android Gradle com módulo app."
             exit 1
           fi
 
-          if [ ! -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml" ]; then
-            echo "ERRO: Manifest não encontrado."
-            exit 1
-          fi
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Projeto selecionado: $PROJECT_DIR"
 
-          echo "Projeto validado: $PROJECT_DIR"
-          echo "path=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-
-      - name: Compile APK
-        working-directory: ${{ steps.project.outputs.path }}
+      - name: Compilar APK Android
         shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.project.outputs.dir }}
         run: |
-          set -e
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          gradle --no-daemon --stacktrace assembleDebug
 
-          gradle --no-daemon \
-            --stacktrace \
-            --max-workers=2 \
-            assembleDebug
-
-      - name: Verify APK
-        working-directory: ${{ steps.project.outputs.path }}
+      - name: Verificar APK gerado
+        id: apk
         shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.project.outputs.dir }}
         run: |
-          set -e
+          set -euo pipefail
+          APK="$(find "$PROJECT_DIR" -type f \
+            -path "*/build/outputs/apk/*/*.apk" -print -quit)"
 
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -s "$APK" ]; then
-            echo "APK não foi gerado."
+          if [ -z "$APK" ]; then
+            echo "::error::A tarefa terminou, mas nenhum APK foi encontrado."
             exit 1
           fi
 
-          echo "APK compilado com sucesso:"
-          ls -lh "$APK"
+          echo "path=$APK" >> "$GITHUB_OUTPUT"
+          echo "APK gerado: $APK"
 
-      - name: Upload APK
+      - name: Publicar APK para download
         uses: actions/upload-artifact@v4
         with:
-          name: ExternalESPBox-Android12-APK
-          path: ${{ steps.project.outputs.path }}/app/build/outputs/apk/debug/app-debug.apk
+          name: nexus-android-apk
+          path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
