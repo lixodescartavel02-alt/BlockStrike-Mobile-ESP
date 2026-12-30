@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Java 17
@@ -24,6 +24,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -32,10 +33,10 @@ jobs:
 
       - name: Verify ZIP
         run: |
-          if [ ! -f "NEXUS_COMPILER_COM_NEXUS_AI.zip" ]; then
+          test -f "NEXUS_COMPILER_COM_NEXUS_AI.zip" || {
             echo "ERRO: ZIP não encontrado na raiz!"
             exit 1
-          fi
+          }
 
       - name: Extract ZIP
         run: |
@@ -51,10 +52,10 @@ jobs:
               for item in z.infolist():
                   target = (destination / item.filename).resolve()
                   if target != destination and destination not in target.parents:
-                      raise SystemExit("ZIP contém caminho inválido!")
+                      raise SystemExit("Caminho inválido no ZIP!")
               z.extractall(destination)
 
-          print("ZIP extraído com sucesso!")
+          print("Extração concluída!")
           PY
 
       - name: Find Android Project
@@ -63,33 +64,84 @@ jobs:
         run: |
           set -e
 
-          PROJECT=""
+          FILE=$(find extracted -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            | head -n 1)
 
-          while IFS= read -r FILE; do
-            DIR="$(dirname "$FILE")"
-
-            if [ -f "$DIR/app/build.gradle" ] || \
-               [ -f "$DIR/app/build.gradle.kts" ]; then
-              PROJECT="$DIR"
-              break
-            fi
-          done < <(
-            find extracted -type f \
-              \( -name settings.gradle -o -name settings.gradle.kts \)
-          )
-
-          if [ -z "$PROJECT" ]; then
-            echo "ERRO: Projeto Android não encontrado!"
+          if [ -z "$FILE" ]; then
+            echo "Projeto Gradle não encontrado!"
             exit 1
           fi
 
-          echo "dir=$PROJECT" >> "$GITHUB_OUTPUT"
-          echo "Projeto encontrado: $PROJECT"
+          DIR=$(dirname "$FILE")
 
-      - name: Configure Java 17 Targets
+          if [ ! -f "$DIR/app/build.gradle" ] && \
+             [ ! -f "$DIR/app/build.gradle.kts" ]; then
+            echo "Módulo app não encontrado!"
+            exit 1
+          fi
+
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Fix JVM Targets
+        shell: bash
         run: |
-          echo "JAVA_HOME=$JAVA_HOME"
-          java -version
+          python3 - "${{ steps.project.outputs.dir }}" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+
+          for file in root.rglob("build.gradle.kts"):
+              if "build" in file.parts:
+                  continue
+
+              text = file.read_text()
+
+              if file.parent.name == "app":
+                  if "compileOptions {" not in text:
+                      text = re.sub(
+                          r'android\s*\{',
+                          '''android {
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+          ''',
+                          text,
+                          count=1
+                      )
+                  else:
+                      text = re.sub(
+                          r'sourceCompatibility\s*=\s*JavaVersion\.VERSION_1_8',
+                          'sourceCompatibility = JavaVersion.VERSION_17',
+                          text
+                      )
+                      text = re.sub(
+                          r'targetCompatibility\s*=\s*JavaVersion\.VERSION_1_8',
+                          'targetCompatibility = JavaVersion.VERSION_17',
+                          text
+                      )
+
+                  if "kotlinOptions {" not in text:
+                      text = re.sub(
+                          r'android\s*\{',
+                          'android {\n    kotlinOptions { jvmTarget = "17" }\n',
+                          text,
+                          count=1
+                      )
+                  else:
+                      text = re.sub(
+                          r'jvmTarget\s*=\s*["\']1\.8["\']',
+                          'jvmTarget = "17"',
+                          text
+                      )
+
+                  file.write_text(text)
+                  print("Configuração ajustada:", file)
+
+          PY
 
       - name: Compile APK
         shell: bash
@@ -106,18 +158,14 @@ jobs:
 
       - name: Collect APK
         run: |
-          set -e
           mkdir -p output
 
           find extracted -type f \
-            -name '*.apk' \
             -path '*/build/outputs/apk/*' \
+            -name '*.apk' \
             -exec cp {} output/ \;
 
-          if [ -z "$(find output -name '*.apk' -print -quit)" ]; then
-            echo "ERRO: APK não foi gerado!"
-            exit 1
-          fi
+          test -n "$(find output -name '*.apk' -print -quit)"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
