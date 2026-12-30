@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Setup Java 17
@@ -32,10 +32,10 @@ jobs:
 
       - name: Verify ZIP
         run: |
-          test -f "NEXUS_COMPILER_COM_NEXUS_AI.zip" || {
+          if [ ! -f "NEXUS_COMPILER_COM_NEXUS_AI.zip" ]; then
             echo "ERRO: ZIP não encontrado na raiz!"
             exit 1
-          }
+          fi
 
       - name: Extract ZIP
         run: |
@@ -54,11 +54,12 @@ jobs:
                       raise SystemExit("ZIP contém caminho inválido!")
               z.extractall(destination)
 
-          print("Extração concluída!")
+          print("ZIP extraído com sucesso!")
           PY
 
-      - name: Find Android project
+      - name: Find Android Project
         id: project
+        shell: bash
         run: |
           set -e
 
@@ -83,17 +84,24 @@ jobs:
           fi
 
           echo "dir=$PROJECT" >> "$GITHUB_OUTPUT"
+          echo "Projeto encontrado: $PROJECT"
+
+      - name: Configure Java 17 Targets
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME"
+          java -version
 
       - name: Compile APK
+        shell: bash
         run: |
           set -e
           cd "${{ steps.project.outputs.dir }}"
 
           if [ -f gradlew ]; then
             chmod +x gradlew
-            ./gradlew --no-daemon assembleDebug
+            ./gradlew --no-daemon clean assembleDebug
           else
-            gradle --no-daemon assembleDebug
+            gradle --no-daemon clean assembleDebug
           fi
 
       - name: Collect APK
@@ -101,14 +109,15 @@ jobs:
           set -e
           mkdir -p output
 
-          find extracted -type f -name '*.apk' \
+          find extracted -type f \
+            -name '*.apk' \
             -path '*/build/outputs/apk/*' \
             -exec cp {} output/ \;
 
-          test -n "$(find output -name '*.apk' -print -quit)" || {
+          if [ -z "$(find output -name '*.apk' -print -quit)" ]; then
             echo "ERRO: APK não foi gerado!"
             exit 1
-          }
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
