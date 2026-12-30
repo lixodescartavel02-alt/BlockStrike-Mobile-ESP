@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "**/ExternalESPBoxDemo_Android12.zip"
+      - "**/ExternalESPBoxDemo-Android12.zip"
       - ".github/workflows/android-apk.yml"
 
 jobs:
